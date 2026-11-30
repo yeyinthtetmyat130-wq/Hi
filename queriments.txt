@@ -1,0 +1,247 @@
+
+import os
+import random
+import time
+import logging
+
+from telegram import Update
+from telegram.ext import (
+    ApplicationBuilder,
+    CommandHandler,
+    MessageHandler,
+    ContextTypes,
+    filters,
+)
+
+TOKEN = os.getenv("BOT_TOKEN")
+
+logging.basicConfig(level=logging.INFO)
+
+TROLL_MESSAGES = [
+    "ဟေ့ကောင် ဘာတွေစဉ်းစားနေတာလဲ 😂",
+    "ဒီ Group ကတော့ အံ့ဩစရာပဲ 🤣",
+    "ငြိမ်နေတာလား Internet ပြတ်နေတာလား 👀",
+    "မင်းပြောတာကို AI တောင် နားမလည်တော့ဘူး 😂",
+    "ဒီနေ့တော့ ဟာသတွေများနေပြီနော် 🤣",
+    "အေးဆေးပါဗျာ ဘဝကြီးက တိုပါတယ် 😎",
+    "စာဖတ်ပြီး ပြုံးသွားတာလား 😂",
+]
+
+KEYWORDS = {
+    "မင်္ဂလာပါ": "မင်္ဂလာပါဗျာ 😎",
+    "hi": "ဟိုင်းဟိုင်း 👋",
+    "ဘာလုပ်": "ဘာမှမလုပ်ဘူး Troll နေတာ 🤣",
+    "ချစ်": "အချစ်ရေးကိစ္စလားဗျ 😂",
+}
+
+# Group settings
+GROUPS = {}
+STICKERS = {}
+
+AUTO_COOLDOWN = 90
+KEYWORD_COOLDOWN = 30
+RANDOM_INTERVAL = 1800
+
+
+def group_data(chat_id):
+    if chat_id not in GROUPS:
+        GROUPS[chat_id] = {
+            "enabled": False,
+            "last_auto": 0,
+            "last_keyword": 0,
+        }
+    return GROUPS[chat_id]
+
+
+async def is_admin(update: Update, context):
+    member = await context.bot.get_chat_member(
+        update.effective_chat.id,
+        update.effective_user.id
+    )
+    return member.status in ("administrator", "creator")
+
+
+async def troll_on(update: Update, context):
+    if not await is_admin(update, context):
+        await update.message.reply_text("Admin တွေပဲ ဖွင့်လို့ရပါတယ် 😎")
+        return
+
+    data = group_data(update.effective_chat.id)
+    data["enabled"] = True
+
+    await update.message.reply_text(
+        "🤣 Troll Mode ဖွင့်လိုက်ပြီ!\n"
+        "Group ထဲမှာ ဟာသတွေ စတင်ပါတော့မယ်။"
+    )
+
+
+async def troll_off(update: Update, context):
+    if not await is_admin(update, context):
+        await update.message.reply_text("Admin တွေပဲ ပိတ်လို့ရပါတယ် 😎")
+        return
+
+    group_data(update.effective_chat.id)["enabled"] = False
+
+    await update.message.reply_text("Troll Mode ပိတ်လိုက်ပါပြီ 🛑")
+
+
+async def status(update: Update, context):
+    data = group_data(update.effective_chat.id)
+
+    state = "ဖွင့်ထားသည် ✅" if data["enabled"] else "ပိတ်ထားသည် ❌"
+
+    await update.message.reply_text(f"Troll Mode: {state}")
+
+
+async def keyword_add(update: Update, context):
+    if not await is_admin(update, context):
+        await update.message.reply_text("Admin only!")
+        return
+
+    raw = " ".join(context.args)
+
+    if "|" not in raw:
+        await update.message.reply_text(
+            "အသုံးပြုပုံ:\n"
+            "/keyword_add စကားလုံး | ပြန်စာ"
+        )
+        return
+
+    word, reply = map(str.strip, raw.split("|", 1))
+
+    if not word or not reply:
+        await update.message.reply_text("စကားလုံးနဲ့ ပြန်စာ ထည့်ပေးပါ။")
+        return
+
+    KEYWORDS[word.lower()] = reply
+
+    await update.message.reply_text(
+        f"Keyword ထည့်ပြီးပါပြီ 😂\n{word} → {reply}"
+    )
+
+
+async def sticker_add(update: Update, context):
+    if not await is_admin(update, context):
+        await update.message.reply_text("Admin only!")
+        return
+
+    if not update.message.reply_to_message:
+        await update.message.reply_text(
+            "Sticker ကို Reply လုပ်ပြီး /sticker_add ရိုက်ပါ။"
+        )
+        return
+
+    sticker = update.message.reply_to_message.sticker
+
+    if not sticker:
+        await update.message.reply_text("Sticker မတွေ့ပါဘူး။")
+        return
+
+    chat_id = update.effective_chat.id
+    STICKERS.setdefault(chat_id, []).append(sticker.file_id)
+
+    await update.message.reply_text("Sticker သိမ်းပြီးပါပြီ 🎭")
+
+
+async def handle_message(update: Update, context):
+    message = update.message
+
+    if not message or not message.text:
+        return
+
+    chat_id = update.effective_chat.id
+    data = group_data(chat_id)
+
+    if not data["enabled"]:
+        return
+
+    now = time.monotonic()
+    text = message.text.lower()
+
+    # Keyword Troll
+    for word, reply in KEYWORDS.items():
+        if word in text:
+            if now - data["last_keyword"] >= KEYWORD_COOLDOWN:
+                data["last_keyword"] = now
+                await message.reply_text(reply)
+            return
+
+    # Random sticker (limited)
+    stickers = STICKERS.get(chat_id, [])
+
+    if stickers and random.random() < 0.03:
+        await message.reply_sticker(random.choice(stickers))
+        return
+
+    # Auto Troll (12% chance, 90-second cooldown)
+    if now - data["last_auto"] < AUTO_COOLDOWN:
+        return
+
+    if random.random() < 0.12:
+        data["last_auto"] = now
+        await message.reply_text(random.choice(TROLL_MESSAGES))
+
+
+async def random_troll(context: ContextTypes.DEFAULT_TYPE):
+    for chat_id, data in list(GROUPS.items()):
+        if not data["enabled"]:
+            continue
+
+        try:
+            await context.bot.send_message(
+                chat_id=chat_id,
+                text=random.choice(TROLL_MESSAGES)
+            )
+        except Exception:
+            logging.exception("Could not send random troll message")
+
+
+async def start(update: Update, context):
+    await update.message.reply_text(
+        "🤣 မြန်မာ Troll Bot မှ ကြိုဆိုပါတယ်!\n\n"
+        "/troll_on - Troll ဖွင့်ရန်\n"
+        "/troll_off - Troll ပိတ်ရန်\n"
+        "/status - အခြေအနေကြည့်ရန်\n"
+        "/keyword_add - Keyword ထည့်ရန်\n"
+        "/sticker_add - Sticker ထည့်ရန်\n"
+        "/help - အကူအညီ"
+    )
+
+
+async def help_command(update: Update, context):
+    await start(update, context)
+
+
+def main():
+    if not TOKEN:
+        raise RuntimeError("BOT_TOKEN environment variable မရှိပါ။")
+
+    app = ApplicationBuilder().token(TOKEN).build()
+
+    app.add_handler(CommandHandler("start", start))
+    app.add_handler(CommandHandler("help", help_command))
+    app.add_handler(CommandHandler("troll_on", troll_on))
+    app.add_handler(CommandHandler("troll_off", troll_off))
+    app.add_handler(CommandHandler("status", status))
+    app.add_handler(CommandHandler("keyword_add", keyword_add))
+    app.add_handler(CommandHandler("sticker_add", sticker_add))
+
+    app.add_handler(
+        MessageHandler(
+            filters.TEXT & ~filters.COMMAND & filters.ChatType.GROUPS,
+            handle_message
+        )
+    )
+
+    app.job_queue.run_repeating(
+        random_troll,
+        interval=RANDOM_INTERVAL,
+        first=RANDOM_INTERVAL
+    )
+
+    print("Myanmar Troll Bot Started!")
+    app.run_polling()
+
+
+if __name__ == "__main__":
+    main()
